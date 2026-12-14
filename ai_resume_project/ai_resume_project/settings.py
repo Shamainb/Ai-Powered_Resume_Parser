@@ -11,7 +11,7 @@ https://docs.djangoproject.com/en/5.1/ref/settings/
 """
 
 from pathlib import Path
-from decouple import config
+from decouple import Csv, config
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -21,12 +21,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/5.1/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-f%_mw)58c(e#7sknj$q=jx9ac0917p+2y#wh)jug=7qk#dc1^1'
+SECRET_KEY = config("DJANGO_SECRET_KEY", default="django-insecure-local-dev-only-change-me")
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = config("DJANGO_DEBUG", default=True, cast=bool)
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = config("DJANGO_ALLOWED_HOSTS", default="localhost,127.0.0.1", cast=Csv())
 
 
 # Application definition
@@ -75,13 +75,12 @@ WSGI_APPLICATION = 'ai_resume_project.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/5.1/ref/settings/#databases
 
-#DATABASES = {
-#   'default': {
-#        'ENGINE': 'django.db.backends.sqlite3',
-# 
-#       'NAME': BASE_DIR / 'db.sqlite3',
-#    }
-#}
+DATABASES = {
+    'default': {
+        'ENGINE': 'django.db.backends.sqlite3',
+        'NAME': BASE_DIR / 'db.sqlite3',
+    }
+}
 
 
 # Password validation
@@ -125,6 +124,10 @@ STATIC_URL = 'static/'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-GEN_AI_ACCESS_KEY = config("GEN_AI_ACCESS_KEY")
-GEN_AI_SECRET_KEY = config("GEN_AI_SECRET_KEY")
-GEN_AI_REGION = config("GEN_AI_REGION")
+# AWS Bedrock
+# Credentials are optional: if left blank, boto3 falls back to its default
+# credential chain (AWS_PROFILE, ~/.aws/credentials, IAM role, ...).
+GEN_AI_ACCESS_KEY = config("GEN_AI_ACCESS_KEY", default="") or None
+GEN_AI_SECRET_KEY = config("GEN_AI_SECRET_KEY", default="") or None
+GEN_AI_REGION = config("GEN_AI_REGION", default="us-east-1")
+BEDROCK_MODEL_ID = config("BEDROCK_MODEL_ID", default="us.meta.llama3-3-70b-instruct-v1:0")

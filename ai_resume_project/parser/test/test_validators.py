@@ -9,7 +9,7 @@ import pytest
     ("mp4", True),
     ("mp3", True),
     ("pdf", False),
-    ("doc", False),
+    ("doc", True),  # legacy .doc cannot be read by PyMuPDF
     ("docx", False),
 ])
 def test_validate_file_extension(extension, is_exception_expected):
