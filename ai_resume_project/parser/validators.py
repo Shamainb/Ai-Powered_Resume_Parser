@@ -2,7 +2,7 @@ from django.core.files.uploadedfile import UploadedFile
 from django.core.exceptions import ValidationError
 import os
 
-VALID_EXTENSIONS = [".pdf", ".docx", ".doc"]
+VALID_EXTENSIONS = [".pdf", ".docx"]
 
 def validate_file_extension(file_object: UploadedFile):
     ext: str = os.path.splitext(file_object.name)[1]
