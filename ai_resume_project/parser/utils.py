@@ -1,61 +1,117 @@
-from django.conf import settings
-from django.core.files.uploadedfile import UploadedFile
-from django.core.exceptions import ValidationError
-import pymupdf
-import boto3
 import json
+import logging
+import re
 
-def read_uploaded_file(file_object: UploadedFile, file_extension: str)-> str:
-    with pymupdf.open(stream=file_object.read(), filetype=file_extension) as document:
+import boto3
+import pymupdf
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import UploadedFile
+from pydantic import BaseModel, Field
+from pydantic import ValidationError as SchemaError
+
+logger = logging.getLogger(__name__)
+
+
+def read_uploaded_file(file_object: UploadedFile, file_extension: str) -> str:
+    """Extract plain text from an uploaded PDF or DOCX using PyMuPDF."""
+    filetype = file_extension.lstrip(".").lower()
+    with pymupdf.open(stream=file_object.read(), filetype=filetype) as document:
         text = ""
-        for page_num in range(len(document)):
-            page = document.load_page(page_num)
+        for page in document:
             text += page.get_text()
-            
     return text
 
-ai_credentials_options = {
-    "region_name": settings.GEN_AI_REGION,
-    "aws_access_key_id": settings.GEN_AI_ACCESS_KEY,
-    "aws_secret_access_key": settings.GEN_AI_SECRET_KEY
+
+# ---------------------------------------------------------------------------
+# Output schema: the LLM's answer must match this, or it is rejected.
+# ---------------------------------------------------------------------------
+class Experience(BaseModel):
+    employer_name: str = ""
+    role: str = ""
+    duration: str = ""
+
+
+class ResumeData(BaseModel):
+    applicant_name: str = ""
+    highest_level_of_education: str = ""
+    area_of_study: str = ""
+    institution: str = ""
+    introduction: str = ""
+    skills: list[str] = Field(default_factory=list)
+    english_proficiency_level: str = ""
+    experiences: list[Experience] = Field(default_factory=list)
+
+
+SYSTEM_PROMPT = """You are a professional resume parser. Extract the following fields from the resume the user sends and reply with ONE JSON object and nothing else:
+
+{
+  "applicant_name": "",
+  "highest_level_of_education": "",
+  "area_of_study": "",
+  "institution": "",
+  "introduction": "",
+  "skills": [""],
+  "english_proficiency_level": "",
+  "experiences": [{"employer_name": "", "role": "", "duration": ""}]
 }
 
-prompt_data = """
-You are an bot designed to act as a professional for parsing resumes. You are given a resume and your job is extract the following information from the resume:
+Rules:
+- Only use information that is present in the resume. Do not invent anything.
+- If a field is not present, use an empty string (or an empty list).
+- Output valid JSON only: no markdown, no commentary."""
 
-1. applicant_name: ""
-2. highest_level_of_education: ""
-3. area_of_study: ""
-4. institution: ""
-5. introduction: ""
-6. skills: string {}
-7. english_proficiency_level: ""
-8. experiences: [{"employer_name":"", role:"", duration: ""}]
+MAX_RESUME_CHARS = 20_000
 
-Give the extracted info in JSON format only
-Note: if the is not present, leave the field blank
-Give 
-""" 
-def extract_resume_info(text: str):
+
+def get_bedrock_client():
+    return boto3.client(
+        "bedrock-runtime",
+        region_name=settings.GEN_AI_REGION,
+        aws_access_key_id=settings.GEN_AI_ACCESS_KEY,
+        aws_secret_access_key=settings.GEN_AI_SECRET_KEY,
+    )
+
+
+def parse_llm_output(raw: str) -> dict:
+    """Pull the JSON object out of the model's reply and validate it.
+
+    LLMs sometimes wrap JSON in prose or ```json fences, so we take the
+    outermost {...} block, json-decode it, then check it against ResumeData.
+    Raises ValidationError if the output is not usable.
+    """
+    match = re.search(r"\{.*\}", raw, re.DOTALL)
+    if not match:
+        raise ValidationError("The model did not return any JSON.")
     try:
-        bedrock = boto3.client("bedrock-runtime", **ai_credentials_options)
-        payload = {
-            "prompt": "[INST]" + prompt_data + "Resume Content::" + text + "[INST]",
-            "max_gen_len": 1024,
-            "temperature": 0.5,
-            "top_p": 0.9
-        }
-        body = json.dumps(payload)
-        model_id = "meta.llama2-70b-chat-v1"
-        
-        response = bedrock.invoke_model(
-            body=body,
-            modelId=model_id,
-            accept="application/json",
-            contentType="application/json",
+        payload = json.loads(match.group(0))
+    except json.JSONDecodeError as exc:
+        raise ValidationError(f"The model returned malformed JSON: {exc.msg}")
+    # Be lenient about one common deviation: skills as a comma-separated string.
+    if isinstance(payload.get("skills"), str):
+        payload["skills"] = [s.strip() for s in payload["skills"].split(",") if s.strip()]
+    try:
+        return ResumeData.model_validate(payload).model_dump()
+    except SchemaError as exc:
+        raise ValidationError(f"The model's JSON did not match the expected schema: {exc.error_count()} error(s).")
+
+
+def extract_resume_info(text: str, client=None) -> dict:
+    """Send resume text to a Llama model on Bedrock and return validated data."""
+    if not text.strip():
+        raise ValidationError("No text could be extracted from this file.")
+
+    client = client or get_bedrock_client()
+    try:
+        response = client.converse(
+            modelId=settings.BEDROCK_MODEL_ID,
+            system=[{"text": SYSTEM_PROMPT}],
+            messages=[{"role": "user", "content": [{"text": text[:MAX_RESUME_CHARS]}]}],
+            inferenceConfig={"maxTokens": 1024, "temperature": 0.0, "topP": 0.9},
         )
-        response_body = json.loads(response.get("body").read())
-        response_text: str = response_body["generation"]
-        print("response", response_text)
-    except Exception as e:
-        raise ValidationError(f"Something went wrong: {e}, 500")
+        raw = response["output"]["message"]["content"][0]["text"]
+    except Exception as exc:  # network, auth, throttling, unexpected shape
+        logger.exception("Bedrock call failed")
+        raise ValidationError(f"The AI service could not be reached: {exc.__class__.__name__}")
+
+    return parse_llm_output(raw)
